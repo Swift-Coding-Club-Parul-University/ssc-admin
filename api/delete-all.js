@@ -1,22 +1,11 @@
 const { createClient } = require("@supabase/supabase-js");
-const crypto = require("crypto");
+const { verifyAuth, setApiHeaders } = require("./_lib/auth");
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const ADMIN_KEY = process.env.ADMIN_KEY || "sscpu";
-const SUPER_ADMIN_KEY = process.env.SUPER_ADMIN_KEY || "applessc";
-
-function isAuthorized(reqAdminKey, configuredKey) {
-  if (!configuredKey || typeof reqAdminKey !== "string" || !reqAdminKey) return false;
-  const hashReq = crypto.createHash("sha256").update(String(reqAdminKey)).digest();
-  const hashConf = crypto.createHash("sha256").update(String(configuredKey)).digest();
-  return crypto.timingSafeEqual(hashReq, hashConf);
-}
 
 module.exports = async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-admin-key, Authorization");
+  setApiHeaders(res, "DELETE, OPTIONS");
 
   if (req.method === "OPTIONS") {
     res.status(200).end();
@@ -34,14 +23,18 @@ module.exports = async function handler(req, res) {
     return;
   }
 
-  // If standard admin key is passed, reject with 403 Forbidden
-  if (isAuthorized(clientKey, ADMIN_KEY) && !isAuthorized(clientKey, SUPER_ADMIN_KEY)) {
+  const auth = verifyAuth(clientKey);
+  if (auth.misconfigured) {
+    res.status(500).json({ error: "Server error: Admin passcodes not configured." });
+    return;
+  }
+
+  if (auth.isAuthorized && !auth.isSuperAdmin) {
     res.status(403).json({ error: "Forbidden: Deleting all registrations requires Super Admin privileges." });
     return;
   }
 
-  // Super Admin validation
-  if (!isAuthorized(clientKey, SUPER_ADMIN_KEY)) {
+  if (!auth.isSuperAdmin) {
     res.status(401).json({ error: "Unauthorized: Invalid Super Admin passcode." });
     return;
   }

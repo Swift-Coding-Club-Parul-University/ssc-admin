@@ -1,37 +1,12 @@
 const { createClient } = require("@supabase/supabase-js");
-const crypto = require("crypto");
+const { verifyAuth, setApiHeaders } = require("./_lib/auth");
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const ADMIN_KEY = process.env.ADMIN_KEY || "sscpu";
-const SUPER_ADMIN_KEY = process.env.SUPER_ADMIN_KEY || "applessc";
-
-function isAuthorized(reqAdminKey, configuredKey) {
-  if (!configuredKey || typeof reqAdminKey !== "string" || !reqAdminKey) return false;
-  const hashReq = crypto.createHash("sha256").update(String(reqAdminKey)).digest();
-  const hashConf = crypto.createHash("sha256").update(String(configuredKey)).digest();
-  return crypto.timingSafeEqual(hashReq, hashConf);
-}
-
-function verifyAuth(reqAdminKey) {
-  if (!reqAdminKey || typeof reqAdminKey !== "string") {
-    return { isAuthorized: false, isSuperAdmin: false, role: null };
-  }
-  const isSuper = isAuthorized(reqAdminKey, SUPER_ADMIN_KEY);
-  if (isSuper) {
-    return { isAuthorized: true, isSuperAdmin: true, role: "super_admin" };
-  }
-  const isStandard = isAuthorized(reqAdminKey, ADMIN_KEY);
-  if (isStandard) {
-    return { isAuthorized: true, isSuperAdmin: false, role: "admin" };
-  }
-  return { isAuthorized: false, isSuperAdmin: false, role: null };
-}
+const SUPABASE_PAGE_SIZE = 1000;
 
 module.exports = async function handler(req, res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-admin-key, Authorization");
+  setApiHeaders(res, "GET, OPTIONS");
 
   if (req.method === "OPTIONS") {
     res.status(200).end();
@@ -46,6 +21,10 @@ module.exports = async function handler(req, res) {
   // Passcode gate check with timing attack defense (Super Admin or Reviewer Admin)
   const clientKey = req.headers["x-admin-key"] || req.query.key;
   const auth = verifyAuth(clientKey);
+  if (auth.misconfigured) {
+    res.status(500).json({ error: "Server error: Admin passcodes not configured." });
+    return;
+  }
   if (!auth.isAuthorized) {
     res.status(401).json({ error: "Unauthorized: Invalid or missing passcode" });
     return;
@@ -62,8 +41,8 @@ module.exports = async function handler(req, res) {
     });
 
     // Determine target table: primary registrations vs immutable registrations_backup
-    const isBackup = req.query.source === "backup" || 
-                     req.query.table === "backup" || 
+    const isBackup = req.query.source === "backup" ||
+                     req.query.table === "backup" ||
                      req.query.table === "registrations_backup";
 
     // Enforce Super Admin on backup archive queries
@@ -74,19 +53,35 @@ module.exports = async function handler(req, res) {
 
     const targetTable = isBackup ? "registrations_backup" : "registrations";
 
-    const maxLimit = parseInt(req.query.limit, 10) || 10000;
-    const offset = parseInt(req.query.offset, 10) || 0;
+    const maxLimit = Math.max(1, parseInt(req.query.limit, 10) || 10000);
+    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
 
-    // Fetch registrations sorted by newest first
-    const { data: rows, count: totalCount, error } = await supabase
-      .from(targetTable)
-      .select("*", { count: "exact" })
-      .order("created_at", { ascending: false })
-      .range(offset, offset + maxLimit - 1);
+    // Fetch in <=1000-row chunks so Supabase PostgREST max-rows never silently truncates results
+    let rows = [];
+    let totalCount = null;
+    let cursor = offset;
 
-    if (error) {
-      res.status(500).json({ error: error.message, table: targetTable });
-      return;
+    while (rows.length < maxLimit) {
+      const chunkSize = Math.min(SUPABASE_PAGE_SIZE, maxLimit - rows.length);
+      const { data: chunk, count, error } = await supabase
+        .from(targetTable)
+        .select("*", { count: "exact" })
+        .order("created_at", { ascending: false })
+        .range(cursor, cursor + chunkSize - 1);
+
+      if (error) {
+        res.status(500).json({ error: error.message, table: targetTable });
+        return;
+      }
+
+      if (totalCount === null && typeof count === "number") {
+        totalCount = count;
+      }
+      if (!chunk || chunk.length === 0) break;
+
+      rows = rows.concat(chunk);
+      if (chunk.length < chunkSize) break;
+      cursor += chunk.length;
     }
 
     res.status(200).json({
@@ -97,7 +92,7 @@ module.exports = async function handler(req, res) {
       count: totalCount !== null ? totalCount : rows.length,
       limit: maxLimit,
       offset: offset,
-      rows: rows || []
+      rows: rows
     });
   } catch (e) {
     res.status(500).json({ error: String(e && e.message ? e.message : e) });

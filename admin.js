@@ -99,11 +99,18 @@ function hasLink(r, col) {
   return safeUrl(r[col]) !== null;
 }
 
+const EMPTY_IDEA_VALUES = new Set(["", "n/a", "na", "none", "nil", "-", "not yet"]);
+
+function hasMeaningfulIdea(r) {
+  const raw = String((r && (r.idea_description || r.app_playground_idea)) || "").trim();
+  return raw.length > 0 && !EMPTY_IDEA_VALUES.has(raw.toLowerCase());
+}
+
 // Segmentation Filters Config
 const SEGMENTS = [
   { key: "unsent", label: "Email Pending", test: (r) => !r.email_sent },
   { key: "sent", label: "Email Sent", test: (r) => r.email_sent },
-  { key: "ideas", label: "App Ideas Ready", test: (r) => String(r.idea_description || r.app_playground_idea || "").trim().length > 0 },
+  { key: "ideas", label: "App Ideas Ready", test: (r) => hasMeaningfulIdea(r) },
   { key: "mac", label: "Mac / iPad Access", test: (r) => String(r.mac_access || "").toLowerCase().includes("yes") || String(r.mac_access || "").toLowerCase().includes("mac") || String(r.mac_access || "").toLowerCase().includes("ipad") },
   { key: "competitions", label: "Prior Hackathon Exp", test: (r) => r.previous_competitions === true || r.previous_competitions === "true" || r.previous_competitions === "yes" },
   { key: "github", label: "Has GitHub", test: (r) => hasLink(r, "github_profile") },
@@ -111,11 +118,11 @@ const SEGMENTS = [
   { key: "web", label: "Has Portfolio", test: (r) => hasLink(r, "portfolio_website") }
 ];
 
-// Schema Categorization for 39 Columns
+// Schema Categorization for Registration Columns
 const CATEGORIES = {
   personal: [
-    "full_name", "email", "contact_number", "faculty_institute", "programme_course", 
-    "current_semester_year", "division_batch", "enrollment_number", "student_status", 
+    "full_name", "email", "contact_number", "faculty_institute", "programme_course",
+    "current_semester_year", "division_batch", "hostel", "enrollment_number", "student_status",
     "has_uni_email", "uni_email", "uni_enrollment_id", "personal_email"
   ],
   device: [
@@ -634,8 +641,7 @@ function getFilteredRows(query) {
       } else if (ACTIVE_DEPARTMENT === "personal-mail") {
         if (r.has_uni_email === true || r.has_uni_email === "true") return false;
       } else if (ACTIVE_DEPARTMENT === "ideas") {
-        const ideaText = String(r.idea_description || r.app_playground_idea || "").trim();
-        if (ideaText.length === 0) return false;
+        if (!hasMeaningfulIdea(r)) return false;
       }
     }
 
@@ -793,7 +799,7 @@ function renderTable(query) {
               <span>${isSent ? 'Sent' : 'Pending'}</span>
             </span>
           </td>
-          <td><span class="chevy-btn" title="View full 39 fields">▶</span></td>
+          <td><span class="chevy-btn" title="View full details">▶</span></td>
         </tr>
       `;
     }
@@ -890,7 +896,7 @@ function toggleDetailRow(tr, row) {
   });
   
   const isIdeasView = ACTIVE_DEPARTMENT === "ideas";
-  const colspan = isIdeasView ? 7 : 14;
+  const colspan = tr.children.length || 7;
   let inlineTab = isIdeasView ? "idea" : "all";
 
   const detailRow = document.createElement("tr");
@@ -917,7 +923,7 @@ function toggleDetailRow(tr, row) {
             </button>
           </div>
           <div class="detail-tabs">
-            <button class="detail-tab-btn ${inlineTab === 'all' ? 'active' : ''}" data-tab="all">All 39 Fields</button>
+            <button class="detail-tab-btn ${inlineTab === 'all' ? 'active' : ''}" data-tab="all">All Fields</button>
             <button class="detail-tab-btn" data-tab="personal">Personal & Academic</button>
             <button class="detail-tab-btn" data-tab="device">Device & Experience</button>
             <button class="detail-tab-btn ${inlineTab === 'idea' ? 'active' : ''}" data-tab="idea">App Idea & Motivation</button>
@@ -1055,8 +1061,7 @@ function updateFacultyBreakdown(rows) {
     } else {
       personalCount++;
     }
-    const ideaText = String(r.idea_description || r.app_playground_idea || "").trim();
-    if (ideaText.length > 0) {
+    if (hasMeaningfulIdea(r)) {
       ideasCount++;
     }
     if (r.email_sent === true || r.email_sent === "true") {
@@ -1231,7 +1236,89 @@ async function startDispatch() {
   calculateMetrics(ALL_ROWS);
 }
 
-// Export Filtered Table as CSV (All 39 Fields)
+// Shared CSV Schema & Download Helpers
+const CSV_COLUMNS = [
+  { header: "Timestamp",                  key: "created_at",             type: "date"  },
+  { header: "Full Name",                  key: "full_name",              type: "text"  },
+  { header: "Primary Email",              key: "email",                  type: "text"  },
+  { header: "WhatsApp / Phone",           key: "contact_number",         type: "text"  },
+  { header: "Faculty / Institute",        key: "faculty_institute",      type: "text"  },
+  { header: "Programme / Course",         key: "programme_course",       type: "text"  },
+  { header: "Semester / Year",            key: "current_semester_year",  type: "text"  },
+  { header: "Division / Batch",           key: "division_batch",         type: "text"  },
+  { header: "University Hostel",          key: "hostel",                 type: "text"  },
+  { header: "Enrollment Number",          key: "enrollment_number",      type: "text"  },
+  { header: "Has University Email",       key: "has_uni_email",          type: "bool"  },
+  { header: "University Email",           key: "uni_email",              type: "text"  },
+  { header: "Personal Email",             key: "personal_email",         type: "text"  },
+  { header: "Student Status",             key: "student_status",         type: "text"  },
+  { header: "Why Interested",             key: "why_interested",         type: "text"  },
+  { header: "Has App Idea",               key: "has_idea",               type: "text"  },
+  { header: "App Idea Description",       key: "idea_description",       type: "text"  },
+  { header: "Excitement Areas",           key: "excitement_level",       type: "array" },
+  { header: "Build Interest Areas",       key: "build_interest",         type: "array" },
+  { header: "Mac / iPad Access",          key: "mac_access",             type: "text"  },
+  { header: "Device Usage Frequency",     key: "device_frequency",       type: "text"  },
+  { header: "Mac Lab Needed",             key: "needs_mac_lab",          type: "text"  },
+  { header: "Prep Hours / Week",          key: "hours_per_week_prep",    type: "text"  },
+  { header: "App Dev Experience",         key: "app_experience",         type: "text"  },
+  { header: "Apple Platform Experience",  key: "apple_experience",       type: "text"  },
+  { header: "Independence / Confidence",  key: "independence_confidence",type: "text"  },
+  { header: "Skills / Interests",         key: "interests_improving",    type: "array" },
+  { header: "Previous Competitions",      key: "previous_competitions",  type: "bool"  },
+  { header: "Competition Details",        key: "competition_details",    type: "text"  },
+  { header: "Commitment Level",           key: "commitment_level",       type: "text"  },
+  { header: "Program Hours / Week",       key: "hours_per_week_program", type: "text"  },
+  { header: "Preferred Work Schedule",    key: "work_schedule",          type: "array" },
+  { header: "Willing to Attend Sessions", key: "willing_to_attend",      type: "text"  },
+  { header: "GitHub",                     key: "github_profile",         type: "text"  },
+  { header: "LinkedIn",                   key: "linkedin_profile",       type: "text"  },
+  { header: "Portfolio",                  key: "portfolio_website",      type: "text"  },
+  { header: "Additional Comments",        key: "anything_else",          type: "text"  },
+  { header: "Confirmation Email Sent",    key: "email_sent",             type: "bool"  }
+];
+
+function csvFormatValue(val, type) {
+  if (val === null || val === undefined || val === "") return "";
+  if (type === "bool") {
+    if (val === true || val === "true" || val === 1 || val === "yes") return "Yes";
+    if (val === false || val === "false" || val === 0 || val === "no") return "No";
+    return String(val);
+  }
+  if (type === "array") return parseArrayField(val).join(", ");
+  if (type === "date") return fmtDate(val);
+  return String(val);
+}
+
+function buildRegistrationsCsv(rows) {
+  const csvEsc = (v) => `"${String(v).replace(/"/g, '""')}"`;
+  const lines = [CSV_COLUMNS.map((c) => csvEsc(c.header)).join(",")];
+  for (const row of rows) {
+    const rowValues = CSV_COLUMNS.map(({ key, type }) => {
+      let val = row[key];
+      if (key === "enrollment_number" && (val === null || val === undefined || val === "")) {
+        val = row.enrollment_id || row.enrollment_no || "";
+      }
+      return csvEsc(csvFormatValue(val, type));
+    });
+    lines.push(rowValues.join(","));
+  }
+  return lines.join("\n") + "\n";
+}
+
+function triggerFileDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.setAttribute("href", url);
+  link.setAttribute("download", filename);
+  link.style.visibility = "hidden";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+// Export Filtered Table as CSV
 function exportCSV() {
   const filtered = getFilteredRows(searchEl.value);
 
@@ -1240,89 +1327,10 @@ function exportCSV() {
     return;
   }
 
-  // Exact 39-column map matching schema
-  const CSV_COLUMNS = [
-    { header: "Timestamp",                  key: "created_at",             type: "date"    },
-    { header: "Full Name",                  key: "full_name",               type: "text"    },
-    { header: "Primary Email",              key: "email",                   type: "text"    },
-    { header: "WhatsApp / Phone",           key: "contact_number",          type: "text"    },
-    { header: "Faculty / Institute",        key: "faculty_institute",       type: "text"    },
-    { header: "Programme / Course",         key: "programme_course",        type: "text"    },
-    { header: "Semester / Year",            key: "current_semester_year",   type: "text"    },
-    { header: "Division / Batch",           key: "division_batch",          type: "text"    },
-    { header: "Enrollment Number",          key: "enrollment_number",       type: "text"    },
-    { header: "Has University Email",       key: "has_uni_email",           type: "bool"    },
-    { header: "University Email",           key: "uni_email",               type: "text"    },
-    { header: "Personal Email",             key: "personal_email",          type: "text"    },
-    { header: "Student Status",             key: "student_status",          type: "text"    },
-    { header: "Why Interested",             key: "why_interested",          type: "text"    },
-    { header: "Has App Idea",               key: "has_idea",                type: "text"    },
-    { header: "App Idea Description",       key: "idea_description",        type: "text"    },
-    { header: "Excitement Areas",           key: "excitement_level",        type: "array"   },
-    { header: "Build Interest Areas",       key: "build_interest",          type: "array"   },
-    { header: "Mac / iPad Access",          key: "mac_access",              type: "text"    },
-    { header: "Device Usage Frequency",     key: "device_frequency",        type: "text"    },
-    { header: "Mac Lab Needed",             key: "needs_mac_lab",           type: "text"    },
-    { header: "Prep Hours / Week",          key: "hours_per_week_prep",     type: "text"    },
-    { header: "App Dev Experience",         key: "app_experience",          type: "text"    },
-    { header: "Apple Platform Experience",  key: "apple_experience",        type: "text"    },
-    { header: "Independence / Confidence",  key: "independence_confidence", type: "text"    },
-    { header: "Skills / Interests",         key: "interests_improving",     type: "array"   },
-    { header: "Previous Competitions",      key: "previous_competitions",   type: "bool"    },
-    { header: "Competition Details",        key: "competition_details",     type: "text"    },
-    { header: "Commitment Level",           key: "commitment_level",        type: "text"    },
-    { header: "Program Hours / Week",       key: "hours_per_week_program",  type: "text"    },
-    { header: "Preferred Work Schedule",    key: "work_schedule",           type: "array"   },
-    { header: "Willing to Attend Sessions", key: "willing_to_attend",       type: "text"    },
-    { header: "GitHub",                     key: "github_profile",          type: "text"    },
-    { header: "LinkedIn",                   key: "linkedin_profile",        type: "text"    },
-    { header: "Portfolio",                  key: "portfolio_website",       type: "text"    },
-    { header: "Additional Comments",        key: "anything_else",           type: "text"    },
-    { header: "Confirmation Email Sent",    key: "email_sent",              type: "bool"    },
-  ];
-
-  function csvFormat(val, type) {
-    if (val === null || val === undefined || val === "") return "";
-    if (type === "bool") {
-      if (val === true || val === "true" || val === 1 || val === "yes") return "Yes";
-      if (val === false || val === "false" || val === 0 || val === "no") return "No";
-      return String(val);
-    }
-    if (type === "array") {
-      const arr = parseArrayField(val);
-      return arr.join(", ");
-    }
-    if (type === "date") {
-      return fmtDate(val);
-    }
-    return String(val);
-  }
-
-  const csvEsc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  let csvContent = CSV_COLUMNS.map(c => csvEsc(c.header)).join(",") + "\n";
-
-  filtered.forEach((row) => {
-    const rowValues = CSV_COLUMNS.map(({ key, type }) => {
-      let val = row[key];
-      if (key === "enrollment_number" && (val === null || val === undefined || val === "")) {
-        val = row["enrollment_id"] || row["enrollment_no"] || "";
-      }
-      return csvEsc(csvFormat(val, type));
-    });
-    csvContent += rowValues.join(",") + "\n";
-  });
-
+  const csvContent = buildRegistrationsCsv(filtered);
   const blob = new Blob(["\uFEFF" + csvContent], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
   const timestamp = new Date().toISOString().slice(0, 10);
-  link.setAttribute("href", url);
-  link.setAttribute("download", `SSC2027_Registrations_${timestamp}.csv`);
-  link.style.visibility = "hidden";
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  triggerFileDownload(blob, `SSC2027_Registrations_${timestamp}.csv`);
 }
 
 // Backup JSON (Loaded client cache)
@@ -1343,16 +1351,8 @@ function backupJSON() {
   };
   const json = JSON.stringify(payload, null, 2);
   const blob = new Blob([json], { type: "application/json;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
   const timestamp = new Date().toISOString().slice(0, 10);
-  link.setAttribute("href", url);
-  link.setAttribute("download", `SSC2027_Backup_${timestamp}.json`);
-  link.style.visibility = "hidden";
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  triggerFileDownload(blob, `SSC2027_Backup_${timestamp}.json`);
 }
 
 // ───────────────────────────────────────────────────────────────
@@ -1422,96 +1422,12 @@ async function downloadSupabaseBackup(format = "json") {
         is_immutable_archive: true,
         records: rows
       };
-      const json = JSON.stringify(payload, null, 2);
-      const blob = new Blob([json], { type: "application/json;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.setAttribute("href", url);
-      link.setAttribute("download", `SSC2027_Supabase_Backup_Archive_${timestamp}.json`);
-      link.style.visibility = "hidden";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8;" });
+      triggerFileDownload(blob, `SSC2027_Supabase_Backup_Archive_${timestamp}.json`);
     } else if (format === "csv") {
-      const CSV_COLUMNS = [
-        { header: "Timestamp",                  key: "created_at",             type: "date"    },
-        { header: "Full Name",                  key: "full_name",               type: "text"    },
-        { header: "Primary Email",              key: "email",                   type: "text"    },
-        { header: "WhatsApp / Phone",           key: "contact_number",          type: "text"    },
-        { header: "Faculty / Institute",        key: "faculty_institute",       type: "text"    },
-        { header: "Programme / Course",         key: "programme_course",        type: "text"    },
-        { header: "Semester / Year",            key: "current_semester_year",   type: "text"    },
-        { header: "Division / Batch",           key: "division_batch",          type: "text"    },
-        { header: "Enrollment Number",          key: "enrollment_number",       type: "text"    },
-        { header: "Has University Email",       key: "has_uni_email",           type: "bool"    },
-        { header: "University Email",           key: "uni_email",               type: "text"    },
-        { header: "Personal Email",             key: "personal_email",          type: "text"    },
-        { header: "Student Status",             key: "student_status",          type: "text"    },
-        { header: "Why Interested",             key: "why_interested",          type: "text"    },
-        { header: "Has App Idea",               key: "has_idea",                type: "text"    },
-        { header: "App Idea Description",       key: "idea_description",        type: "text"    },
-        { header: "Excitement Areas",           key: "excitement_level",        type: "array"   },
-        { header: "Build Interest Areas",       key: "build_interest",          type: "array"   },
-        { header: "Mac / iPad Access",          key: "mac_access",              type: "text"    },
-        { header: "Device Usage Frequency",     key: "device_frequency",        type: "text"    },
-        { header: "Mac Lab Needed",             key: "needs_mac_lab",           type: "text"    },
-        { header: "Prep Hours / Week",          key: "hours_per_week_prep",     type: "text"    },
-        { header: "App Dev Experience",         key: "app_experience",          type: "text"    },
-        { header: "Apple Platform Experience",  key: "apple_experience",        type: "text"    },
-        { header: "Independence / Confidence",  key: "independence_confidence", type: "text"    },
-        { header: "Skills / Interests",         key: "interests_improving",     type: "array"   },
-        { header: "Previous Competitions",      key: "previous_competitions",   type: "bool"    },
-        { header: "Competition Details",        key: "competition_details",     type: "text"    },
-        { header: "Commitment Level",           key: "commitment_level",        type: "text"    },
-        { header: "Program Hours / Week",       key: "hours_per_week_program",  type: "text"    },
-        { header: "Preferred Work Schedule",    key: "work_schedule",           type: "array"   },
-        { header: "Willing to Attend Sessions", key: "willing_to_attend",       type: "text"    },
-        { header: "GitHub",                     key: "github_profile",          type: "text"    },
-        { header: "LinkedIn",                   key: "linkedin_profile",        type: "text"    },
-        { header: "Portfolio",                  key: "portfolio_website",       type: "text"    },
-        { header: "Additional Comments",        key: "anything_else",           type: "text"    },
-        { header: "Confirmation Email Sent",    key: "email_sent",              type: "bool"    },
-      ];
-
-      function csvFormat(val, type) {
-        if (val === null || val === undefined || val === "") return "";
-        if (type === "bool") {
-          if (val === true || val === "true" || val === 1 || val === "yes") return "Yes";
-          if (val === false || val === "false" || val === 0 || val === "no") return "No";
-          return String(val);
-        }
-        if (type === "array") {
-          const arr = parseArrayField(val);
-          return arr.join(", ");
-        }
-        if (type === "date") return fmtDate(val);
-        return String(val);
-      }
-
-      const csvEsc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-      let csvContent = CSV_COLUMNS.map(c => csvEsc(c.header)).join(",") + "\n";
-      rows.forEach((row) => {
-        const rowValues = CSV_COLUMNS.map(({ key, type }) => {
-          let val = row[key];
-          if (key === "enrollment_number" && (val === null || val === undefined || val === "")) {
-            val = row["enrollment_id"] || row["enrollment_no"] || "";
-          }
-          return csvEsc(csvFormat(val, type));
-        });
-        csvContent += rowValues.join(",") + "\n";
-      });
-
+      const csvContent = buildRegistrationsCsv(rows);
       const blob = new Blob(["\uFEFF" + csvContent], { type: "text/csv;charset=utf-8;" });
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.setAttribute("href", url);
-      link.setAttribute("download", `SSC2027_Supabase_Backup_Archive_${timestamp}.csv`);
-      link.style.visibility = "hidden";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
+      triggerFileDownload(blob, `SSC2027_Supabase_Backup_Archive_${timestamp}.csv`);
     }
 
     if (statusEl) {
